@@ -295,6 +295,10 @@ iframe.on{display:block}
         <p class="label">Total piutang berjalan</p>
         <p class="amount" id="totalAmount">—</p>
       </div>
+      <div style="text-align:left;">
+        <p class="label">Total giro</p>
+        <p class="amount" id="totalGiro" style="font-size:22px;">—</p>
+      </div>
       <div style="text-align:right;">
         <p class="label">Jumlah faktur &middot; debitur</p>
         <p class="amount" id="totalCount" style="font-size:22px;">—</p>
@@ -409,6 +413,12 @@ function parseAmount(s) {
   const n = parseFloat(s);
   return isNaN(n) ? 0 : n;
 }
+/* Kolom Giro: nominal dibaca sebagai angka; bila isinya teks (mis. nomor giro), teksnya ditampilkan apa adanya. */
+function giroAngka(s){ return /^-?\s*(rp\.?)?\s*-?[\d.,]+$/i.test(s); }
+function parseGiro(s){ return giroAngka(s) ? parseAmount(s.replace(/rp\.?|\s/gi, '')) : 0; }
+function giroCell(i){ return !i.giroTxt ? '-' : (giroAngka(i.giroTxt) ? rupiah(i.giro) : escapeHtml(i.giroTxt)); }
+function sumGiro(l){ return l.reduce(function(t, i){ return t + i.giro; }, 0); }
+function giroMeta(n){ return n ? ' &middot; Giro ' + rupiah(n) : ''; }
 function parseDateDDMMYYYY(s) {
   if (!s) return null;
   s = String(s).trim();
@@ -481,7 +491,7 @@ var DIVISI_ORDER = ['Body Repair', 'GR Adam Malik', 'GR Flamboyan'];
 function dateNum(s){ var d = parseDateDDMMYYYY(s); return d ? d.year * 10000 + d.month * 100 + d.day : 99999999; }
 var SORT_DEF = {
   nama: ['s', i => i.nama], nopol: ['s', i => i.nopol], faktur: ['s', i => i.faktur], top: ['s', i => i.top],
-  tgljto: ['n', i => dateNum(i.tgljto)], jumlah: ['n', i => i.jumlah], giro: ['s', i => i.giro],
+  tgljto: ['n', i => dateNum(i.tgljto)], jumlah: ['n', i => i.jumlah], giro: ['n', i => i.giro],
   sacode: ['s', i => i.sacode], sa: ['s', i => i.sa], hari: ['n', i => parseInt(i.hari, 10) || 0]
 };
 function sortArrow(k){ return sortKey === k ? (sortDir > 0 ? ' \u25b2' : ' \u25bc') : ''; }
@@ -522,34 +532,45 @@ function groupDebtors(invs){
   return { total: total, count: invs.length, debtors: buildDebtors(invs), invs: invs };
 }
 
-var COL_DEFAULT = { no:0, cust:1, nama:2, nopol:3, faktur:4, top:5, tgljto:6, jumlah:7, giro:8, sacode:9, sa:10, hari:11, divisi:12, kategori:14 };
+// Semua kolom dibaca HANYA dari judul kolomnya, jadi urutan kolom di sheet boleh berubah. Tidak ada posisi bawaan.
 var COL_ALIASES = {
   no: ['no'], cust: ['nocust','nocustomer','kodecust','kodecustomer'], nama: ['namadebitur','debitur','namacustomer'],
   nopol: ['nopolisi','nopol','polisi'], faktur: ['fakturno','nofaktur','faktur'], top: ['top'],
-  tgljto: ['tgljto','tgljatuhtempo','jatuhtempo'], jumlah: ['jumlah','nilai','saldo'], giro: ['giro'],
-  sacode: ['sa'], sa: ['namasa'], hari: ['hari','umur','umurpiutang'],
+  tgljto: ['tgljto','tgljatuhtempo','jatuhtempo'], jumlah: ['jumlah','nilai','saldo'], giro: ['giro','jumlahgiro','nilaigiro','cekgiro','bilyetgiro'],
+  sacode: ['sa','kodesa'], sa: ['namasa'],
   divisi: ['divisi','division','div'], kategori: ['kategori','category','cabang','jenis']
 };
-var COL = Object.assign({}, COL_DEFAULT), COL_INFO = '';
+var COL_LABEL = { no:'No', cust:'No.Cust', nopol:'No Polisi', faktur:'Faktur No.', top:'TOP', tgljto:'Tgl.Jto', jumlah:'Jumlah', giro:'Giro', sacode:'S A', sa:'Nama SA', divisi:'Divisi', kategori:'Kategori' };
+var COL_WAJIB = ['no','faktur','tgljto','jumlah','divisi'];
+var COL = {}, COL_INFO = '';
 function normHdr(s){ return String(s == null ? '' : s).replace(/^\uFEFF/, '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
 function colLetter(n){ var s = ''; n = n + 1; while (n > 0){ var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function cariKolom(h, k){
+  var a = COL_ALIASES[k], x, j;
+  for (x = 0; x < a.length; x++){ j = h.indexOf(a[x]); if (j >= 0) return j; }
+  if (k === 'giro') for (j = 0; j < h.length; j++){ if (h[j].indexOf('giro') >= 0 && !/^(no|nomor|tgl|tanggal|bank)/.test(h[j])) return j; }   /* mis. "Cheque/Giro", "Giro (Rp)" */
+  return -1;
+}
 function mapColumns(hdr){
-  var col = Object.assign({}, COL_DEFAULT), info = [];
-  Object.keys(COL_ALIASES).forEach(function(k){
-    var found = -1;
-    for (var j = 0; j < hdr.length; j++){ if (COL_ALIASES[k].indexOf(normHdr(hdr[j])) >= 0){ found = j; break; } }
-    if (found >= 0) col[k] = found; else if (k === 'nama') col[k] = -1;
-    if (k === 'divisi' || k === 'kategori' || k === 'hari') info.push(k.charAt(0).toUpperCase() + k.slice(1) + '=' + colLetter(col[k]) + (found >= 0 ? '' : ' (default)'));
-  });
-  if (col.nama > col.faktur) col.nama = -1;
-  COL_INFO = 'Kolom: ' + info.join(', ');
+  var h = hdr.map(normHdr), end = h.length, i;
+  /* Tabel utama berakhir di judul kosong pertama setelah semua kolom wajib ada; tabel bantu di kanannya tidak ikut dibaca. */
+  for (i = 0; i < h.length; i++){
+    if (!h[i] && COL_WAJIB.every(function(k){ return cariKolom(h.slice(0, i), k) >= 0; })){ end = i; break; }
+  }
+  h = h.slice(0, end);
+  var col = {}, hilang = [];
+  Object.keys(COL_ALIASES).forEach(function(k){ col[k] = cariKolom(h, k); if (col[k] < 0 && COL_LABEL[k]) hilang.push(k); });
+  var wajib = hilang.filter(function(k){ return COL_WAJIB.indexOf(k) >= 0; });
+  if (wajib.length) throw new Error('Judul kolom tidak ditemukan di Sheet1: ' + wajib.map(function(k){ return COL_LABEL[k]; }).join(', '));
+  COL_INFO = hilang.length ? 'Judul kolom tidak ditemukan: ' + hilang.map(function(k){ return COL_LABEL[k]; }).join(', ') : '';
   return col;
 }
 
 function processRows(rows) {
   let headerIdx = -1;
   for (let i = 0; i < rows.length; i++) {
-    if (rows[i].some(function(c){ return normHdr(c) === 'namadebitur'; }) || (rows[i][0] && rows[i][0].trim() === 'No')) { headerIdx = i; break; }
+    var hh = rows[i].map(normHdr);
+    if (cariKolom(hh, 'no') >= 0 && (cariKolom(hh, 'faktur') >= 0 || cariKolom(hh, 'jumlah') >= 0)) { headerIdx = i; break; }
   }
   if (headerIdx === -1) throw new Error("Format kolom tidak dikenali (header 'No' tidak ditemukan)");
   COL = mapColumns(rows[headerIdx]);
@@ -577,7 +598,7 @@ function processRows(rows) {
     var nama = g('nama'); var refNama = FAKTUR_NAMES && FAKTUR_NAMES[fakturKey(g('faktur'))]; if (refNama) nama = refNama; nama = NAME_MAP[nama] || nama; if (!nama) nama = '(Tanpa nama debitur)';
     var f = { cust: g('cust'), faktur: g('faktur'), divisi: g('divisi'), rawKat: g('kategori') };
     return { nama: nama, cust: f.cust, faktur: f.faktur, tgljto: g('tgljto'), nopol: g('nopol'),
-             sa: g('sa'), hari: hariBerjalan(g('tgljto')), jumlah: parseAmount(g('jumlah')), top: g('top'), giro: g('giro'), sacode: g('sacode'),
+             sa: g('sa'), hari: hariBerjalan(g('tgljto')), jumlah: parseAmount(g('jumlah')), top: g('top'), giro: parseGiro(g('giro')), giroTxt: g('giro'), sacode: g('sacode'),
              divisi: normalizeDivisi(f.divisi), kategori: tentukanKategori(f) };
   });
   return buildData(invs, reportTitle);
@@ -634,22 +655,22 @@ function createDebtorHtml(d, keyPrefix) {
   var byFak = !!qq && d.name.toLowerCase().indexOf(qq) < 0 && fakMatch(d, qq);
   var isOpen = (key in openDebtorKeys) ? !!openDebtorKeys[key] : byFak;
   var shown = byFak ? d.invoices.filter(i => i.faktur.toLowerCase().indexOf(qq) >= 0) : d.invoices;
-  var monthsHtml = '<div class="bar-title">Total Piutang</div><div class="months-row"><div class="month-pill" style="font-size:14px;">Total keseluruhan<b style="font-size:20px;">' + rupiah(d.total) + '</b></div></div>';
+  var monthsHtml = '<div class="bar-title">Total Piutang</div><div class="months-row"><div class="month-pill" style="font-size:14px;">Total keseluruhan<b style="font-size:20px;">' + rupiah(d.total) + '</b></div><div class="month-pill" style="font-size:14px;">Total giro<b style="font-size:20px;">' + rupiah(sumGiro(d.invoices)) + '</b></div></div>';
   monthsHtml += '<div class="bar-title">Rincian per Bulan (Tgl Jatuh Tempo)</div><div class="months-row">';
   d.months.forEach(m => { monthsHtml += `<div class="month-pill">${escapeHtml(m.label)}<b>${rupiah(m.total)}</b></div>`; });
   monthsHtml += '</div>';
 
   var arrow = function(k){ return sortKey === k ? (sortDir > 0 ? ' \u25b2' : ' \u25bc') : ''; };
-  var invHtml = '<div class="bar-title">Daftar Faktur (' + shown.length + ')</div><div class="table-scroll"><table><thead><tr>' + thS('no','No','num') + thS('faktur','No Faktur') + thS('tgljto','Tgl Jto') + thS('nopol','No Polisi') + thS('sa','SA') + thS('hari','Hari','num') + thS('jumlah','Jumlah','num') + '</tr></thead><tbody>';
+  var invHtml = '<div class="bar-title">Daftar Faktur (' + shown.length + ')</div><div class="table-scroll"><table><thead><tr>' + thS('no','No','num') + thS('faktur','No Faktur') + thS('tgljto','Tgl Jto') + thS('nopol','No Polisi') + thS('sa','SA') + thS('hari','Hari','num') + thS('jumlah','Jumlah','num') + thS('giro','Giro','num') + '</tr></thead><tbody>';
   sortInvoices(shown).forEach((inv, i) => {
-    invHtml += `<tr><td class="num">${i + 1}</td><td>${escapeHtml(inv.faktur)}</td><td>${escapeHtml(inv.tgljto)}</td><td>${escapeHtml(inv.nopol || '-')}</td><td>${escapeHtml(inv.sa)}</td><td class="num">${escapeHtml(String(inv.hari || '-'))}</td><td class="num">${rupiah(inv.jumlah)}</td></tr>`;
+    invHtml += `<tr><td class="num">${i + 1}</td><td>${escapeHtml(inv.faktur)}</td><td>${escapeHtml(inv.tgljto)}</td><td>${escapeHtml(inv.nopol || '-')}</td><td>${escapeHtml(inv.sa)}</td><td class="num">${escapeHtml(String(inv.hari || '-'))}</td><td class="num">${rupiah(inv.jumlah)}</td><td class="num" style="white-space:nowrap;">${giroCell(inv)}</td></tr>`;
   });
   invHtml += '</tbody></table></div>';
 
   return `<div class="debtor${isOpen ? ' open' : ''}" data-key="${escapeHtml(key)}">
     <div class="debtor-head" data-toggle="${escapeHtml(key)}">
       <div><div class="debtor-name">${escapeHtml(d.name)}<span class="cab">${escapeHtml(d.kategori || '-')}</span></div>
-      <div class="debtor-meta">${numId(d.count)} faktur</div></div>
+      <div class="debtor-meta">${numId(d.count)} faktur${giroMeta(sumGiro(d.invoices))}</div></div>
       <div class="debtor-right"><div class="debtor-total">${rupiah(d.total)}</div><div class="chevron">&#9656;</div></div>
     </div>
     <div class="debtor-body">${isOpen ? (monthsHtml + invHtml) : ''}</div>
@@ -684,7 +705,7 @@ function renderKategoriTab(dd) {
     html += `<div class="cabang-group${isOpen ? ' open' : ''}" data-key="${escapeHtml(gKey)}">
       <div class="cabang-head" data-toggle-cabang="${escapeHtml(gKey)}">
         <div><div class="cabang-title">${escapeHtml(g.name)}</div>
-        <div class="cabang-meta">${numId(g.debtors.length)} debitur &middot; ${numId(g.count)} faktur</div></div>
+        <div class="cabang-meta">${numId(g.debtors.length)} debitur &middot; ${numId(g.count)} faktur${giroMeta(sumGiro(byK[g.name]))}</div></div>
         <div class="debtor-right"><div class="cabang-total">${rupiah(g.total)}</div><div class="chevron">&#9656;</div></div>
       </div>
       <div class="cabang-body">`;
@@ -736,15 +757,15 @@ function renderPenagihanTab(dd){
   sortInvoices(list).forEach(function(i, n){
     var h = parseInt(i.hari, 10);
     rows += '<tr><td class="num">' + (n + 1) + '</td><td>' + escapeHtml(i.nama) + '</td><td>' + escapeHtml(i.nopol || '-') + '</td><td>' + escapeHtml(i.faktur) +
-      '</td><td>' + escapeHtml(i.top || '-') + '</td><td>' + escapeHtml(i.tgljto) + '</td><td class="num">' + rupiah(i.jumlah) + '</td><td>' + escapeHtml(i.giro || '-') +
+      '</td><td>' + escapeHtml(i.top || '-') + '</td><td>' + escapeHtml(i.tgljto) + '</td><td class="num">' + rupiah(i.jumlah) + '</td><td class="num" style="white-space:nowrap;">' + giroCell(i) +
       '</td><td>' + escapeHtml(i.sacode || '-') + '</td><td>' + escapeHtml(i.sa) + '</td><td class="num"' + (h > 26 ? ' style="color:var(--red);font-weight:600;"' : '') + '>' + escapeHtml(String(i.hari || '-')) + '</td></tr>';
   });
   if (!list.length) rows = '<tr><td colspan="11" class="loading">Tidak ada faktur yang cocok.</td></tr>';
   document.getElementById('content').innerHTML =
     '<div class="search-bar" style="display:flex;gap:10px;flex-wrap:wrap;"><input id="search" type="text" placeholder="Cari debitur, no faktur, no polisi, atau SA..." value="' + escapeHtml(searchQuery) + '" style="flex:1;min-width:220px;">' +
     '<select id="penBucket" style="' + selCss + '">' + opts + '</select>' + (FIXED_DIVISI ? '' : '<select id="penCab" style="' + selCss + '">' + optHtml(cabs, penCab, 'Semua cabang') + '</select>') + '<select id="penKat" style="' + selCss + '">' + optHtml(kats, penKat, 'Semua kategori') + '</select><select id="penDeb" style="' + selCss + 'max-width:260px;">' + optHtml(debs, penDeb, 'Semua debitur') + '</select></div>' +
-    '<div class="bar-title">' + numId(list.length) + ' faktur &middot; ' + rupiah(total) + '</div>' +
-    '<div class="debtor" style="padding:6px 16px 12px;"><div class="table-scroll"><table><thead><tr>' + thS('no','No','num') + thS('nama','Nama Debitur') + thS('nopol','No Polisi') + thS('faktur','Faktur No.') + thS('top','TOP') + thS('tgljto','Tgl Jto') + thS('jumlah','Jumlah','num') + thS('giro','Giro') + thS('sacode','S A') + thS('sa','Nama SA') + thS('hari','Hari','num') + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+    '<div class="bar-title">' + numId(list.length) + ' faktur &middot; ' + rupiah(total) + giroMeta(sumGiro(list)) + '</div>' +
+    '<div class="debtor" style="padding:6px 16px 12px;"><div class="table-scroll"><table><thead><tr>' + thS('no','No','num') + thS('nama','Nama Debitur') + thS('nopol','No Polisi') + thS('faktur','Faktur No.') + thS('top','TOP') + thS('tgljto','Tgl Jto') + thS('jumlah','Jumlah','num') + thS('giro','Giro','num') + thS('sacode','S A') + thS('sa','Nama SA') + thS('hari','Hari','num') + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
   wireContentHandlers();
 }
 
@@ -775,17 +796,17 @@ function renderPrioritasTab(dd){
   var rows = '';
   sortInvoices(list).forEach(function(i, n){
     rows += '<tr><td class="num">' + (n + 1) + '</td><td>' + escapeHtml(i.faktur) + '</td><td>' + escapeHtml(i.nama) + '</td><td>' + escapeHtml(i.tgljto) +
-      '</td><td>' + escapeHtml(i.nopol || '-') + '</td><td>' + escapeHtml(i.sa) + '</td><td class="num">' + escapeHtml(String(i.hari || '-')) + '</td><td class="num">' + rupiah(i.jumlah) + '</td></tr>';
+      '</td><td>' + escapeHtml(i.nopol || '-') + '</td><td>' + escapeHtml(i.sa) + '</td><td class="num">' + escapeHtml(String(i.hari || '-')) + '</td><td class="num">' + rupiah(i.jumlah) + '</td><td class="num" style="white-space:nowrap;">' + giroCell(i) + '</td></tr>';
   });
-  if (!list.length) rows = '<tr><td colspan="8" class="loading">Tidak ada faktur yang cocok.</td></tr>';
+  if (!list.length) rows = '<tr><td colspan="9" class="loading">Tidak ada faktur yang cocok.</td></tr>';
   document.getElementById('content').innerHTML =
     '<div class="search-bar" style="display:flex;gap:10px;flex-wrap:wrap;"><select id="priBucket" style="' + css + '">' + hariOpts + '</select>' +
     (FIXED_DIVISI ? '' : '<select id="priCab" style="' + css + '">' + opt(cabs, priCab, 'Semua cabang') + '</select>') +
     '<select id="priKat" style="' + css + '">' + opt(kats, priKat, 'Semua kategori') + '</select>' +
     '<select id="priDeb" style="' + css + 'max-width:280px;">' + opt(debs, priDeb, 'Semua debitur') + '</select></div>' +
-    '<div class="bar-title">Prioritas tagihan &middot; ' + numId(list.length) + ' faktur &middot; ' + rupiah(total) + '</div>' +
+    '<div class="bar-title">Prioritas tagihan &middot; ' + numId(list.length) + ' faktur &middot; ' + rupiah(total) + giroMeta(sumGiro(list)) + '</div>' +
     '<div class="debtor" style="padding:6px 16px 12px;"><div class="table-scroll"><table><thead><tr>' + thS('no','No','num') + thS('faktur','No Faktur') + thS('nama','Debitur') +
-    thS('tgljto','Tgl Jto') + thS('nopol','No Polisi') + thS('sa','SA') + thS('hari','Hari','num') + thS('jumlah','Jumlah','num') + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+    thS('tgljto','Tgl Jto') + thS('nopol','No Polisi') + thS('sa','SA') + thS('hari','Hari','num') + thS('jumlah','Jumlah','num') + thS('giro','Giro','num') + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
   wireContentHandlers();
 }
 
@@ -795,23 +816,24 @@ var BULAN_ID = ['','Januari','Februari','Maret','April','Mei','Juni','Juli','Agu
 
 function bulanLabel(key){ if (key === 'unknown') return 'Tanpa Tgl Jto'; var p = key.split('-'); return BULAN_ID[parseInt(p[1], 10)] + ' ' + p[0]; }
 function rekapTitle(){ return (lastData && lastData.report_title) || 'Opname Piutang di PT. '; }
-function rekapHeads(){ return ['No', 'No. Customer', 'Nama Debitur', 'Bulan', 'Jumlah']; }
+function rekapHeads(){ return ['No', 'No. Customer', 'Nama Debitur', 'Bulan', 'Jumlah', 'Giro']; }
 
 // Debitur diurutkan dari total terbesar; baris per bulan (Tgl Jto) urut kronologis.
 function rekapDebtors(invs){
   var by = {};
   invs.forEach(function(inv){
-    var d = by[inv.nama] || (by[inv.nama] = { name: inv.nama, custs: [], total: 0, mm: {} });
+    var d = by[inv.nama] || (by[inv.nama] = { name: inv.nama, custs: [], total: 0, giro: 0, mm: {}, gm: {} });
     if (inv.cust && d.custs.indexOf(inv.cust) < 0) d.custs.push(inv.cust);
     d.total += inv.jumlah;
     var dt = parseDateDDMMYYYY(inv.tgljto);
     var key = dt ? dt.year + '-' + String(dt.month).padStart(2, '0') : 'unknown';
     d.mm[key] = (d.mm[key] || 0) + inv.jumlah;
+    d.giro += inv.giro; d.gm[key] = (d.gm[key] || 0) + inv.giro;
   });
   return Object.keys(by).map(function(k){
     var d = by[k];
     d.cust = d.custs.join(' / ');
-    d.rows = Object.keys(d.mm).sort().map(function(key){ return { bulan: bulanLabel(key), jumlah: d.mm[key] }; });
+    d.rows = Object.keys(d.mm).sort().map(function(key){ return { bulan: bulanLabel(key), jumlah: d.mm[key], giro: d.gm[key] }; });
     return d;
   }).sort(function(a, b){ return (b.total - a.total) || a.name.localeCompare(b.name, 'id'); });
 }
@@ -822,8 +844,8 @@ function buildRekapLines(invs, mode){
   function addDebtors(debtors){
     debtors.forEach(function(d){
       no++;
-      d.rows.forEach(function(r, idx){ lines.push({ t: 'row', first: idx === 0, no: no, cust: d.cust, nama: d.name, bulan: r.bulan, jumlah: r.jumlah }); });
-      lines.push({ t: 'sub', nama: d.name, amount: d.total });
+      d.rows.forEach(function(r, idx){ lines.push({ t: 'row', first: idx === 0, no: no, cust: d.cust, nama: d.name, bulan: r.bulan, jumlah: r.jumlah, giro: r.giro }); });
+      lines.push({ t: 'sub', nama: d.name, amount: d.total, giro: d.giro });
     });
   }
   if (mode === 'kategori'){
@@ -836,7 +858,7 @@ function buildRekapLines(invs, mode){
     cats.forEach(function(c){
       lines.push({ t: 'cat', name: c.name, ndeb: c.debtors.length });
       addDebtors(c.debtors);
-      lines.push({ t: 'catsub', name: c.name, amount: c.total });
+      lines.push({ t: 'catsub', name: c.name, amount: c.total, giro: sumGiro(byK[c.name]) });
       grand += c.total;
     });
   } else {
@@ -844,7 +866,7 @@ function buildRekapLines(invs, mode){
     addDebtors(ds);
     ds.forEach(function(d){ grand += d.total; });
   }
-  lines.push({ t: 'grand', amount: grand });
+  lines.push({ t: 'grand', amount: grand, giro: sumGiro(invs) });
   return { lines: lines, grand: grand };
 }
 
@@ -852,13 +874,13 @@ function buildRekapLines(invs, mode){
 function lineCells(L){
   if (L.t === 'row'){
     return L.first
-      ? [{ v: L.no, a: 'c' }, { v: L.cust }, { v: L.nama, b: 1 }, { v: L.bulan }, { v: L.jumlah, a: 'r', money: 1 }]
-      : [{ v: '' }, { v: '' }, { v: '' }, { v: L.bulan }, { v: L.jumlah, a: 'r', money: 1 }];
+      ? [{ v: L.no, a: 'c' }, { v: L.cust }, { v: L.nama, b: 1 }, { v: L.bulan }, { v: L.jumlah, a: 'r', money: 1 }, { v: L.giro, a: 'r', money: 1 }]
+      : [{ v: '' }, { v: '' }, { v: '' }, { v: L.bulan }, { v: L.jumlah, a: 'r', money: 1 }, { v: L.giro, a: 'r', money: 1 }];
   }
-  if (L.t === 'sub') return [{ v: 'Subtotal ' + L.nama, span: 4, a: 'r', b: 1 }, { v: L.amount, a: 'r', money: 1, b: 1 }];
-  if (L.t === 'cat') return [{ v: 'KATEGORI: ' + L.name + '  ·  ' + L.ndeb + ' debitur', span: 5, b: 1 }];
-  if (L.t === 'catsub') return [{ v: 'Subtotal Kategori ' + L.name, span: 4, a: 'r', b: 1 }, { v: L.amount, a: 'r', money: 1, b: 1 }];
-  return [{ v: 'GRAND TOTAL', span: 4, a: 'r', b: 1 }, { v: L.amount, a: 'r', money: 1, b: 1 }];
+  if (L.t === 'sub') return [{ v: 'Subtotal ' + L.nama, span: 4, a: 'r', b: 1 }, { v: L.amount, a: 'r', money: 1, b: 1 }, { v: L.giro, a: 'r', money: 1, b: 1 }];
+  if (L.t === 'cat') return [{ v: 'KATEGORI: ' + L.name + '  ·  ' + L.ndeb + ' debitur', span: 6, b: 1 }];
+  if (L.t === 'catsub') return [{ v: 'Subtotal Kategori ' + L.name, span: 4, a: 'r', b: 1 }, { v: L.amount, a: 'r', money: 1, b: 1 }, { v: L.giro, a: 'r', money: 1, b: 1 }];
+  return [{ v: 'GRAND TOTAL', span: 4, a: 'r', b: 1 }, { v: L.amount, a: 'r', money: 1, b: 1 }, { v: L.giro, a: 'r', money: 1, b: 1 }];
 }
 
 // Kelompokkan baris jadi blok yang tidak boleh terpotong saat dicetak:
@@ -887,7 +909,7 @@ function rekapSections(dd){
 }
 
 function rekapTableHtml(lines, mode){
-  var hc = ['ctr', '', '', '', 'num'];
+  var hc = ['ctr', '', '', '', 'num', 'num'];
   var h = '<div class="table-scroll"><table class="ba"><thead><tr>' + rekapHeads().map(function(t, i){ return '<th class="' + hc[i] + '"' + (i === 0 ? ' style="width:48px"' : '') + '>' + t + '</th>'; }).join('') + '</tr></thead><tbody>';
   lines.forEach(function(L){
     h += '<tr class="' + L.t + (L.first ? ' first' : '') + '">' + lineCells(L).map(function(c){
@@ -940,7 +962,7 @@ function makePdf(sec, mode){
   var doc = new JS({ unit: 'pt', format: 'a4', orientation: 'portrait' });
   var W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
   var ML = 36, MR = 36, TW = W - ML - MR, BOT = 44, TOP2 = 40;   // TOP2 = batas atas halaman lanjutan
-  var cw = [30, 82, 0, 90, 96]; cw[2] = TW - cw[0] - cw[1] - cw[3] - cw[4];
+  var cw = [30, 80, 0, 82, 84, 74]; cw[2] = TW - cw[0] - cw[1] - cw[3] - cw[4] - cw[5];
   var r = buildRekapLines(sec.invs, mode);
   var fills = { sub: [244, 246, 251], cat: [227, 233, 251], catsub: [213, 222, 250], grand: [31, 42, 68] };
   function toBody(lines){
@@ -962,9 +984,9 @@ function makePdf(sec, mode){
     theme: 'grid', tableWidth: TW,
     styles: { font: 'helvetica', fontSize: 9, cellPadding: { top: 3.5, bottom: 3.5, left: 6, right: 6 }, lineColor: [225, 227, 232], lineWidth: 0.4, textColor: 30, overflow: 'linebreak' },
     headStyles: { fillColor: [238, 240, 244], textColor: [90, 95, 105], fontStyle: 'bold', fontSize: 8.5 },
-    columnStyles: { 0: { cellWidth: cw[0], halign: 'center' }, 1: { cellWidth: cw[1] }, 2: { cellWidth: cw[2] }, 3: { cellWidth: cw[3] }, 4: { cellWidth: cw[4], halign: 'right' } },
+    columnStyles: { 0: { cellWidth: cw[0], halign: 'center' }, 1: { cellWidth: cw[1] }, 2: { cellWidth: cw[2] }, 3: { cellWidth: cw[3] }, 4: { cellWidth: cw[4], halign: 'right' }, 5: { cellWidth: cw[5], halign: 'right' } },
     didParseCell: function(d){
-      if (d.section === 'head' && d.column.index === 4) d.cell.styles.halign = 'right';
+      if (d.section === 'head' && d.column.index >= 4) d.cell.styles.halign = 'right';
       if (d.section === 'head' && d.column.index === 0) d.cell.styles.halign = 'center';
     }
   };
@@ -1007,7 +1029,7 @@ function makePdf(sec, mode){
 }
 
 async function makeXlsx(sec, mode){
-  var k = mode === 'kategori', nc = 5, HEAD = 5;
+  var k = mode === 'kategori', nc = 6, HEAD = 5;
   var wb = new window.ExcelJS.Workbook(); wb.creator = 'Dashboard Piutang';
   var ws = wb.addWorksheet(k ? 'Rekap Per Kategori' : 'Rekap Per Debitur', {
     pageSetup: { orientation: 'portrait', paperSize: 9, scale: 85, horizontalCentered: true, printTitlesRow: HEAD + ':' + HEAD,
@@ -1015,7 +1037,7 @@ async function makeXlsx(sec, mode){
     headerFooter: { oddFooter: '&RHalaman &P dari &N' },
     views: [{ state: 'frozen', ySplit: HEAD }]
   });
-  [6, 16, 44, 18, 20].forEach(function(w, i){ ws.getColumn(i + 1).width = w; });
+  [6, 16, 36, 16, 16, 14].forEach(function(w, i){ ws.getColumn(i + 1).width = w; });
   var FONT = 'Calibri', line = { style: 'thin', color: { argb: 'FFD9DBE1' } };
   var border = { top: line, left: line, bottom: line, right: line };
   var solid = function(argb){ return { type: 'pattern', pattern: 'solid', fgColor: { argb: argb } }; };
@@ -1026,13 +1048,17 @@ async function makeXlsx(sec, mode){
   rekapHeads().forEach(function(t, i){
     var c = ws.getCell(HEAD, i + 1);
     c.value = t; c.font = { name: FONT, bold: true, size: 11, color: { argb: 'FF5A5F69' } }; c.border = border; c.fill = solid('FFEEF0F4');
-    c.alignment = { horizontal: i === 4 ? 'right' : (i === 0 ? 'center' : 'left'), vertical: 'middle' };
+    c.alignment = { horizontal: i >= 4 ? 'right' : (i === 0 ? 'center' : 'left'), vertical: 'middle' };
   });
   var fillArgb = { sub: 'FFF4F6FB', cat: 'FFE3E9FB', catsub: 'FFD5DEFA', grand: 'FF1F2A44' };
   var r = buildRekapLines(sec.invs, mode);
   var cur = HEAD + 1, debStart = null, catStart = null, firstData = HEAD + 1;
   var PAGE_ROWS = 46, used = HEAD;   // perkiraan jumlah baris per halaman cetak (skala 85%), dipakai agar satu blok debitur tidak terpotong
-  function lineWeight(L){ return (L.t === 'row' && L.first && (String(L.nama).length > 46 || String(L.cust).length > 16)) ? 2 : 1; }
+  function subtotal(row, dari, L){
+    ws.getCell(row, 5).value = { formula: 'SUBTOTAL(9,E' + dari + ':E' + (row - 1) + ')', result: L.amount };
+    ws.getCell(row, 6).value = { formula: 'SUBTOTAL(9,F' + dari + ':F' + (row - 1) + ')', result: L.giro };
+  }
+  function lineWeight(L){ return (L.t === 'row' && L.first && (String(L.nama).length > 37 || String(L.cust).length > 16)) ? 2 : 1; }
   rekapBlocks(r.lines).forEach(function(blk){
   var w = 0; blk.forEach(function(L){ w += lineWeight(L); });
   if (used + w > PAGE_ROWS && w <= PAGE_ROWS - 1 && cur - 1 > HEAD){ ws.getRow(cur - 1).addPageBreak(); used = 1; }
@@ -1058,15 +1084,15 @@ async function makeXlsx(sec, mode){
     if (L.t === 'row'){
       if (debStart === null) debStart = cur;
     } else if (L.t === 'sub'){
-      ws.getCell(cur, 5).value = { formula: 'SUBTOTAL(9,E' + debStart + ':E' + (cur - 1) + ')', result: L.amount };
+      subtotal(cur, debStart, L);
       debStart = null;
     } else if (L.t === 'cat'){
       catStart = cur + 1;
     } else if (L.t === 'catsub'){
-      ws.getCell(cur, 5).value = { formula: 'SUBTOTAL(9,E' + catStart + ':E' + (cur - 1) + ')', result: L.amount };
+      subtotal(cur, catStart, L);
       catStart = null;
     } else if (L.t === 'grand'){
-      ws.getCell(cur, 5).value = { formula: 'SUBTOTAL(9,E' + firstData + ':E' + (cur - 1) + ')', result: L.amount };
+      subtotal(cur, firstData, L);
     }
     cur++;
   });
@@ -1136,7 +1162,7 @@ function wireContentHandlers() {
   document.querySelectorAll('[data-sort]').forEach(th => {
     th.addEventListener('click', () => {
       var k = th.getAttribute('data-sort');
-      if (k === 'no' || sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = (k === 'hari' || k === 'jumlah') ? -1 : 1; }
+      if (k === 'no' || sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = (k === 'hari' || k === 'jumlah' || k === 'giro') ? -1 : 1; }
       renderContent();
     });
   });
@@ -1171,6 +1197,7 @@ function renderDivisiPanel(){
   var dd = currentDivisiData();
   if (!dd) return;
   document.getElementById('totalAmount').textContent = rupiah(dd.total);
+  document.getElementById('totalGiro').textContent = rupiah(sumGiro(dd.invs));
   document.getElementById('totalCount').textContent = numId(dd.count) + ' faktur / ' + numId(dd.debtors.length) + ' debitur';
   renderAgingCards(dd.debtors);
   renderContent();
@@ -1203,6 +1230,7 @@ function renderDivisiTabs(){
 function render(data) {
   lastData = data;
   document.getElementById('source-sub').textContent = FIXED_DIVISI ? 'Sumber: Laporan Piutang (' + numId(data.divisions[FIXED_DIVISI].count) + ' faktur)' : 'Sumber: Laporan Piutang (' + numId(data.grand_count) + ' faktur, ' + numId(Object.keys(data.divisions).length) + ' divisi)';
+  if (COL_INFO) document.getElementById('source-sub').textContent += ' · ' + COL_INFO;
   var perDate = extractPerDate(data.report_title);
   var opnameTitle = document.getElementById('opname-title');
   opnameTitle.textContent = perDate || data.report_title || '';
