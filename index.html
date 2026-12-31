@@ -295,7 +295,7 @@ iframe.on{display:block}
         <p class="label">Total piutang berjalan</p>
         <p class="amount" id="totalAmount">—</p>
       </div>
-      <div style="text-align:left;">
+      <div id="giroBox" style="text-align:left;display:none;">
         <p class="label">Total giro</p>
         <p class="amount" id="totalGiro" style="font-size:22px;">—</p>
       </div>
@@ -655,7 +655,7 @@ function createDebtorHtml(d, keyPrefix) {
   var byFak = !!qq && d.name.toLowerCase().indexOf(qq) < 0 && fakMatch(d, qq);
   var isOpen = (key in openDebtorKeys) ? !!openDebtorKeys[key] : byFak;
   var shown = byFak ? d.invoices.filter(i => i.faktur.toLowerCase().indexOf(qq) >= 0) : d.invoices;
-  var monthsHtml = '<div class="bar-title">Total Piutang</div><div class="months-row"><div class="month-pill" style="font-size:14px;">Total keseluruhan<b style="font-size:20px;">' + rupiah(d.total) + '</b></div><div class="month-pill" style="font-size:14px;">Total giro<b style="font-size:20px;">' + rupiah(sumGiro(d.invoices)) + '</b></div></div>';
+  var monthsHtml = '<div class="bar-title">Total Piutang</div><div class="months-row"><div class="month-pill" style="font-size:14px;">Total keseluruhan<b style="font-size:20px;">' + rupiah(d.total) + '</b></div>' + (sumGiro(d.invoices) ? '<div class="month-pill" style="font-size:14px;">Total giro<b style="font-size:20px;">' + rupiah(sumGiro(d.invoices)) + '</b></div>' : '') + '</div>';
   monthsHtml += '<div class="bar-title">Rincian per Bulan (Tgl Jatuh Tempo)</div><div class="months-row">';
   d.months.forEach(m => { monthsHtml += `<div class="month-pill">${escapeHtml(m.label)}<b>${rupiah(m.total)}</b></div>`; });
   monthsHtml += '</div>';
@@ -1197,7 +1197,9 @@ function renderDivisiPanel(){
   var dd = currentDivisiData();
   if (!dd) return;
   document.getElementById('totalAmount').textContent = rupiah(dd.total);
-  document.getElementById('totalGiro').textContent = rupiah(sumGiro(dd.invs));
+  var tg = sumGiro(dd.invs);
+  document.getElementById('totalGiro').textContent = rupiah(tg);
+  document.getElementById('giroBox').style.display = tg ? '' : 'none';   /* Total giro 0 tidak ditampilkan */
   document.getElementById('totalCount').textContent = numId(dd.count) + ' faktur / ' + numId(dd.debtors.length) + ' debitur';
   renderAgingCards(dd.debtors);
   renderContent();
